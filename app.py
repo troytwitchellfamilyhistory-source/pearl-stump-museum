@@ -2698,8 +2698,40 @@ def inject_keyboard_navigation(prev_match_text=None, next_match_text=None, escap
         width=0,
     )
 
+_GDRIVE_CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".gdrive_cache")
+
+def _resolve_gdrive_path(file_path):
+    if not (isinstance(file_path, str) and file_path.startswith("gdrive://")):
+        return file_path
+    file_id = file_path.replace("gdrive://", "", 1).strip()
+    os.makedirs(_GDRIVE_CACHE_DIR, exist_ok=True)
+    cached_path = os.path.join(_GDRIVE_CACHE_DIR, file_id)
+    if os.path.exists(cached_path) and os.path.getsize(cached_path) > 0:
+        return cached_path
+    if "gcp_service_account" in st.secrets:
+        import io
+        from google.oauth2 import service_account
+        from googleapiclient.discovery import build
+        from googleapiclient.http import MediaIoBaseDownload
+
+        _creds = service_account.Credentials.from_service_account_info(
+            dict(st.secrets["gcp_service_account"]),
+            scopes=["https://www.googleapis.com/auth/drive.readonly"],
+        )
+        _drive = build("drive", "v3", credentials=_creds)
+        _req = _drive.files().get_media(fileId=file_id)
+        _buf = io.BytesIO()
+        _dl = MediaIoBaseDownload(_buf, _req)
+        _done = False
+        while not _done:
+            _, _done = _dl.next_chunk()
+        with open(cached_path, "wb") as _f:
+            _f.write(_buf.getvalue())
+        return cached_path
+    return file_path
 def get_safe_display_image(file_path):
     try:
+        file_path = _resolve_gdrive_path(file_path)
         img = Image.open(file_path)
         img = ImageOps.exif_transpose(img)
         if img.mode in ("I;16", "I;16L", "I;16B", "I", "F"):
@@ -2721,6 +2753,7 @@ def get_safe_display_image(file_path):
 @st.cache_data(show_spinner=False)
 def get_fast_thumb_path(file_path):
     try:
+        file_path = _resolve_gdrive_path(file_path)
         if isinstance(file_path, str) and os.path.exists(file_path):
             file_key = hashlib.md5(file_path.encode('utf-8')).hexdigest()
         else:
