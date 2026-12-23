@@ -2923,7 +2923,7 @@ def get_grouped_tape_media(tape_num):
     seen_audio_filenames = set()
 
     for a_path in all_audio_files:
-        fn_low = os.path.basename(a_path).lower()
+        fn_low = (a_path.split("#", 1)[1] if "#" in a_path else os.path.basename(a_path)).lower()
         canon_a=re.sub(r"stump\s*0*(\d+)",lambda m:f"stump{int(m.group(1)):03d}",fn_low)
         if canon_a in seen_audio_filenames:
             continue
@@ -2942,11 +2942,11 @@ def get_grouped_tape_media(tape_num):
     seen_label_sources = set()
 
     for l_path in all_label_files:
-        clean_name = os.path.basename(l_path).lower().replace("_", " ").replace("-", " ")
-        if re.search(rf'g\s*stump\s*(tapes?)?\s*0*{tape_num}[a-ca-c]?(\.|\b)', clean_name):
+        _l_raw = l_path.split("#", 1)[1] if "#" in l_path else os.path.basename(l_path)
+        clean_name = _l_raw.lower().replace("_", " ").replace("-", " ")
             if l_path not in seen_label_sources:
                 seen_label_sources.add(l_path)
-                matched_labels.append({"source": l_path, "name": os.path.basename(l_path)})
+                matched_labels.append({"source": l_path, "name": _l_raw})
 
     return matched_audio, matched_labels
 
