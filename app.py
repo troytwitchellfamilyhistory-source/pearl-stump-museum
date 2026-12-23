@@ -2944,9 +2944,9 @@ def get_grouped_tape_media(tape_num):
     for l_path in all_label_files:
         _l_raw = l_path.split("#", 1)[1] if "#" in l_path else os.path.basename(l_path)
         clean_name = _l_raw.lower().replace("_", " ").replace("-", " ")
-            if l_path not in seen_label_sources:
-                seen_label_sources.add(l_path)
-                matched_labels.append({"source": l_path, "name": _l_raw})
+        if l_path not in seen_label_sources:
+            seen_label_sources.add(l_path)
+            matched_labels.append({"source": l_path, "name": _l_raw})
 
     return matched_audio, matched_labels
 
