@@ -145,6 +145,30 @@ THEMES = {
 }
 
 db_path = os.path.join(APP_DIR, "lucille_stump_museum_database_v2.json")
+if not os.path.exists(db_path) and "gcp_service_account" in st.secrets:
+    try:
+        import io
+        from google.oauth2 import service_account
+        from googleapiclient.discovery import build
+        from googleapiclient.http import MediaIoBaseDownload
+
+        _creds = service_account.Credentials.from_service_account_info(
+            dict(st.secrets["gcp_service_account"]),
+            scopes=["https://www.googleapis.com/auth/drive.readonly"],
+        )
+        _drive = build("drive", "v3", credentials=_creds)
+        _db_file_id = st.secrets.get("GDRIVE_DB_FILE_ID", "1WvIMDoLD3urbnrxRuN6fzmW9kKqrrZ7u")
+        _req = _drive.files().get_media(fileId=_db_file_id)
+        _buf = io.BytesIO()
+        _dl = MediaIoBaseDownload(_buf, _req)
+        _done = False
+        while not _done:
+            _, _done = _dl.next_chunk()
+        with open(db_path, "wb") as _f:
+            _f.write(_buf.getvalue())
+    except Exception as _e:
+        st.error(f"Could not download database from Google Drive: {_e}")
+        st.stop()
 if not os.path.exists(db_path):
     st.error(f"Database file not found: {db_path}")
     st.stop()
