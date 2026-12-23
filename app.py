@@ -2895,6 +2895,59 @@ def scan_photo_files_live():
     return photos
 
 all_photos = scan_photo_files_live()
+if not all_photos and "gcp_service_account" in st.secrets:
+    @st.cache_data(ttl=600, show_spinner="Loading museum photo index from Google Drive...")
+    def _scan_gdrive_photos(_root_folder_id="1SvlgkvBHba5llIeJ8eLmbJOLbE40_Gp5"):
+        from google.oauth2 import service_account
+        from googleapiclient.discovery import build
+
+        _creds = service_account.Credentials.from_service_account_info(
+            dict(st.secrets["gcp_service_account"]),
+            scopes=["https://www.googleapis.com/auth/drive.readonly"],
+        )
+        _drive = build("drive", "v3", credentials=_creds)
+        _valid_exts = (".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp", ".bmp")
+        _photos = []
+
+        def _walk_folder(folder_id, rel_path=""):
+            page_token = None
+            while True:
+                res = _drive.files().list(
+                    q=f"'{folder_id}' in parents and trashed = false",
+                    fields="nextPageToken, files(id, name, mimeType)",
+                    pageSize=1000,
+                    pageToken=page_token,
+                ).execute()
+                for item in res.get("files", []):
+                    name = item.get("name", "")
+                    if item.get("mimeType") == "application/vnd.google-apps.folder":
+                        if name.lower() in ("app_backups", "backups", "photo_back_transcripts", "excluded_audio"):
+                            continue
+                        sub_rel = f"{rel_path}/{name}".strip("/")
+                        _walk_folder(item["id"], sub_rel)
+                    elif name.lower().endswith(_valid_exts):
+                        sub_f = rel_path if rel_path else "Main Photos Folder"
+                        _photos.append({
+                            "file_name": name,
+                            "full_path": f"gdrive://{item['id']}",
+                            "drive_id": item["id"],
+                            "subfolder": sub_f,
+                            "decade": assign_decade_from_folder(sub_f),
+                        })
+                page_token = res.get("nextPageToken")
+                if not page_token:
+                    break
+
+        _walk_folder(_root_folder_id)
+        _photos.sort(key=lambda x: natural_sort_key(x["file_name"]))
+        return _photos
+
+    try:
+        all_photos = _scan_gdrive_photos(
+            st.secrets.get("GDRIVE_ROOT_FOLDER_ID", "1SvlgkvBHba5llIeJ8eLmbJOLbE40_Gp5")
+        )
+    except Exception as _e:
+        st.error(f"Could not scan Google Drive photos: {_e}")
 
 classified_photos = [p for p in all_photos if p.get("decade") != "Uncategorized"]
 doc_photos = [p for p in all_photos if p.get("decade") == "Uncategorized"]
