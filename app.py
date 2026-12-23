@@ -2874,6 +2874,49 @@ def scan_all_label_files():
 
 all_label_files = scan_all_label_files()
 
+if not all_label_files and "gcp_service_account" in st.secrets:
+    @st.cache_data(ttl=600, show_spinner="Loading cassette labels from Google Drive...")
+    def _scan_gdrive_label_files(_root_folder_id):
+        from google.oauth2 import service_account
+        from googleapiclient.discovery import build
+
+        _creds = service_account.Credentials.from_service_account_info(
+            dict(st.secrets["gcp_service_account"]),
+            scopes=["https://www.googleapis.com/auth/drive.readonly"],
+        )
+        _drive = build("drive", "v3", credentials=_creds)
+        _label_files = []
+
+        def _walk_labels(folder_id):
+            page_token = None
+            while True:
+                res = _drive.files().list(
+                    q=f"'{folder_id}' in parents and trashed = false",
+                    fields="nextPageToken, files(id, name, mimeType)",
+                    pageSize=1000,
+                    pageToken=page_token,
+                ).execute()
+                for item in res.get("files", []):
+                    name = item.get("name", "")
+                    if item.get("mimeType") == "application/vnd.google-apps.folder":
+                        if name.lower() in {"removed_from_museum", "excluded_audio", "backups", "app_backups"}:
+                            continue
+                        _walk_labels(item["id"])
+                    elif name.lower().endswith((".tif", ".tiff", ".jpg", ".jpeg", ".png")):
+                        if "g stump" in name.lower().replace("-", " ") or "label" in name.lower():
+                            _label_files.append(f"gdrive://{item['id']}#{name}")
+                page_token = res.get("nextPageToken")
+                if not page_token:
+                    break
+
+        _walk_labels(_root_folder_id)
+        return _label_files
+
+    try:
+        all_label_files = _scan_gdrive_label_files(st.secrets["GDRIVE_ROOT_FOLDER_ID"])
+    except Exception as _e:
+        st.warning(f"Could not scan Google Drive label files: {_e}")
+
 def get_grouped_tape_media(tape_num):
     num_str_3 = f"{tape_num:03d}"
     matched_audio = []
