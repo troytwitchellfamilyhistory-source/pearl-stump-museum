@@ -2704,6 +2704,8 @@ def _resolve_gdrive_path(file_path):
     if not (isinstance(file_path, str) and file_path.startswith("gdrive://")):
         return file_path
     file_id = file_path.replace("gdrive://", "", 1).strip()
+    if "#" in file_id:
+    file_id = file_id.split("#", 1)[0].strip()
     os.makedirs(_GDRIVE_CACHE_DIR, exist_ok=True)
     cached_path = os.path.join(_GDRIVE_CACHE_DIR, file_id)
     if os.path.exists(cached_path) and os.path.getsize(cached_path) > 0:
@@ -2805,6 +2807,51 @@ def scan_all_audio_files():
 
 all_audio_files = scan_all_audio_files()
 audio_path_by_name = {os.path.basename(p).lower(): p for p in all_audio_files}
+if not all_audio_files and "gcp_service_account" in st.secrets:
+    @st.cache_data(ttl=600, show_spinner="Loading audio tape index from Google Drive...")
+    def _scan_gdrive_audio_files(_root_folder_id):
+        from google.oauth2 import service_account
+        from googleapiclient.discovery import build
+
+        _creds = service_account.Credentials.from_service_account_info(
+            dict(st.secrets["gcp_service_account"]),
+            scopes=["https://www.googleapis.com/auth/drive.readonly"],
+        )
+        _drive = build("drive", "v3", credentials=_creds)
+        _audio_files = []
+
+        def _walk_audio(folder_id):
+            page_token = None
+            while True:
+                res = _drive.files().list(
+                    q=f"'{folder_id}' in parents and trashed = false",
+                    fields="nextPageToken, files(id, name, mimeType)",
+                    pageSize=1000,
+                    pageToken=page_token,
+                ).execute()
+                for item in res.get("files", []):
+                    name = item.get("name", "")
+                    if item.get("mimeType") == "application/vnd.google-apps.folder":
+                        if name.lower() in {"removed_from_museum", "excluded_audio", "backups", "app_backups"}:
+                            continue
+                        _walk_audio(item["id"])
+                    elif name.lower().endswith(".mp3"):
+                        _audio_files.append(f"gdrive://{item['id']}#{name}")
+                page_token = res.get("nextPageToken")
+                if not page_token:
+                    break
+
+        _walk_audio(_root_folder_id)
+        return _audio_files
+
+    try:
+        all_audio_files = _scan_gdrive_audio_files(st.secrets["GDRIVE_ROOT_FOLDER_ID"])
+        audio_path_by_name = {
+            p.split("#", 1)[1].lower() if "#" in p else os.path.basename(p).lower(): p
+            for p in all_audio_files
+        }
+    except Exception as _e:
+        st.warning(f"Could not scan Google Drive audio files: {_e}")
 
 @st.cache_data
 def scan_all_label_files():
