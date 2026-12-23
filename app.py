@@ -2705,7 +2705,7 @@ def _resolve_gdrive_path(file_path):
         return file_path
     file_id = file_path.replace("gdrive://", "", 1).strip()
     if "#" in file_id:
-    file_id = file_id.split("#", 1)[0].strip()
+        file_id = file_id.split("#", 1)[0].strip()
     os.makedirs(_GDRIVE_CACHE_DIR, exist_ok=True)
     cached_path = os.path.join(_GDRIVE_CACHE_DIR, file_id)
     if os.path.exists(cached_path) and os.path.getsize(cached_path) > 0:
