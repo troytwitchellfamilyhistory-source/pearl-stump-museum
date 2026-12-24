@@ -2937,7 +2937,7 @@ if not all_label_files and "gcp_service_account" in st.secrets:
                             continue
                         _walk_labels(item["id"])
                     elif name.lower().endswith((".tif", ".tiff", ".jpg", ".jpeg", ".png")):
-                        if "g stump" in name.lower().replace("-", " ") or "label" in name.lower():
+                        if ("g stump" in name.lower().replace("_", " ").replace("-", " ") or "cassette" in name.lower()) and ("label" in name.lower() or re.search(r"\d+", name)):
                             _label_files.append(f"gdrive://{item['id']}#{name}")
                 page_token = res.get("nextPageToken")
                 if not page_token:
@@ -2975,10 +2975,19 @@ def get_grouped_tape_media(tape_num):
     matched_labels = []
     seen_label_sources = set()
 
+    _label_num_patterns = [
+        re.compile(rf"(?:g[\s_.-]*stump|stump|tape)[\s_.-]*0*{tape_num}(?![0-9])", re.IGNORECASE),
+        re.compile(rf"(?:^|[^0-9])0*{tape_num}[a-d]?(?=$|[^0-9a-zA-Z])", re.IGNORECASE),
+    ]
     for l_path in all_label_files:
         _l_raw = l_path.split("#", 1)[1] if "#" in l_path else os.path.basename(l_path)
-        clean_name = _l_raw.lower().replace("_", " ").replace("-", " ")
-        if l_path not in seen_label_sources:
+        clean_name = re.sub(r"[_-]+", " ", _l_raw.lower()).strip()
+        is_tape_match = False
+        if re.search(rf"\b(?:g\s*stump|stump|tape)\s*0*{tape_num}[a-d]?\b", clean_name):
+            is_tape_match = True
+        elif ("label" in clean_name or "cassette" in clean_name) and any(p.search(clean_name) for p in _label_num_patterns):
+            is_tape_match = True
+        if is_tape_match and l_path not in seen_label_sources:
             seen_label_sources.add(l_path)
             matched_labels.append({"source": l_path, "name": _l_raw})
 
