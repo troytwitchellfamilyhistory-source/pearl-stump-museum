@@ -1,6 +1,6 @@
 import shutil
 # =====================================================================
-# VERSION: v9.12
+# VERSION: v9.15
 # REMARK: Added 'Sync from Drive & Rebuild Museum' button calling
 #   sync_and_rebuild_museum_v2.1.bat with live streaming, fixed pending
 #   scan estimation so gallery fronts aren't counted as pending docs,
@@ -8,13 +8,6 @@ import shutil
 # =====================================================================
 import os
 import streamlit as st
-
-def _has_secret(key: str) -> bool:
-    try:
-        return key in st.secrets
-    except Exception:
-        return False
-
 
 # -------------------------------------------------------------
 # ONLINE / READ-ONLY MODE CONFIGURATION
@@ -43,7 +36,7 @@ def get_readonly_drive_service():
     scopes = ["https://www.googleapis.com/auth/drive.readonly"]
     # 1) Online host: read credentials dict from Streamlit secrets
     try:
-        if _has_secret("gcp_service_account"):
+        if "gcp_service_account" in st.secrets:
             creds = service_account.Credentials.from_service_account_info(
                 dict(st.secrets["gcp_service_account"]), scopes=scopes
             )
@@ -106,6 +99,33 @@ os.makedirs(CACHE_DIR, exist_ok=True)
 
 DECADES = ["Birth – 1930s", "1940s", "1950s", "1960s", "1970s", "1980s & Later"]
 
+EXCLUDED_MUSEUM_DIRS = {
+    ".cache", "__pycache__", ".git", ".venv", "venv", "backups", "backup",
+    "removed_from_museum", "excluded_audio", "faster-whisper-xxl",
+    "transcripts", "document_transcripts", "tape_verification_cache", "tape_summaries",
+    "app.py versions", "other app files", "scratch",
+    "stump ancestors", "ancestors", "ancestor", "stump_ancestors",
+    "other families", "unrelated", "quarantine", "staging",
+}
+
+def _is_excluded_museum_path(path_str: str) -> bool:
+    parts = [p.strip().lower() for p in re.split(r"[\\/]+", str(path_str or "")) if p.strip()]
+    return any(part in EXCLUDED_MUSEUM_DIRS or part.startswith("ancestor") for part in parts)
+
+def _find_case_insensitive_subdir(base_dir: str, candidates):
+    if not os.path.isdir(base_dir):
+        return None
+    cand_low = {c.lower() for c in candidates}
+    try:
+        for entry in os.listdir(base_dir):
+            full = os.path.join(base_dir, entry)
+            if os.path.isdir(full) and entry.lower() in cand_low:
+                return full
+    except Exception:
+        pass
+    return None
+
+
 # -------------------------------------------------------------
 # AUTOMATIC VERSION BACKUP SYSTEM (v8.91)
 # -------------------------------------------------------------
@@ -152,30 +172,6 @@ THEMES = {
 }
 
 db_path = os.path.join(APP_DIR, "lucille_stump_museum_database_v2.json")
-if not os.path.exists(db_path) and _has_secret("gcp_service_account"):
-    try:
-        import io
-        from google.oauth2 import service_account
-        from googleapiclient.discovery import build
-        from googleapiclient.http import MediaIoBaseDownload
-
-        _creds = service_account.Credentials.from_service_account_info(
-            dict(st.secrets["gcp_service_account"]),
-            scopes=["https://www.googleapis.com/auth/drive.readonly"],
-        )
-        _drive = build("drive", "v3", credentials=_creds)
-        _db_file_id = st.secrets.get("GDRIVE_DB_FILE_ID", "1WvIMDoLD3urbnrxRuN6fzmW9kKqrrZ7u")
-        _req = _drive.files().get_media(fileId=_db_file_id)
-        _buf = io.BytesIO()
-        _dl = MediaIoBaseDownload(_buf, _req)
-        _done = False
-        while not _done:
-            _, _done = _dl.next_chunk()
-        with open(db_path, "wb") as _f:
-            _f.write(_buf.getvalue())
-    except Exception as _e:
-        st.error(f"Could not download database from Google Drive: {_e}")
-        st.stop()
 if not os.path.exists(db_path):
     st.error(f"Database file not found: {db_path}")
     st.stop()
@@ -994,7 +990,11 @@ def apply_global_spelling_fix(wrong_word: str, right_word: str, save_rule: bool 
                 touched += 1
 
     pb_p=os.path.join(APP_DIR,"photo_backs_transcripts.json")
-    if os.path.isfile(pb_p): d=json.load(open(pb_p,encoding="utf-8")); isinstance(d,dict) and _patch_pb_dict(d,ref_low,ref_stem_low,action_mode,replacement_text) and (json.dump(d,open(pb_p,"w",encoding="utf-8"),indent=2,ensure_ascii=False),updated_files.append("photo_backs_transcripts.json"))
+    if os.path.isfile(pb_p):
+        d = json.load(open(pb_p, encoding="utf-8"))
+        if isinstance(d, dict) and _patch_pb_dict(d, w.lower(), w.lower(), "Find & Replace Word/Name", f"{w}|||{r}"):
+            json.dump(d, open(pb_p, "w", encoding="utf-8"), indent=2, ensure_ascii=False)
+            touched += 1
     return True, f"Updated '{w}' → '{r}' across {touched} file(s) and saved rule to family_spelling_rules.json."
 
 
@@ -1564,46 +1564,12 @@ def execute_maintenance_pipeline(
     st.cache_data.clear()
     return all_ok, logs
 
-@st.cache_data(ttl=3600, show_spinner=False)
-def _load_gdrive_audio_bytes(gdrive_uri: str) -> bytes:
-    from google.oauth2 import service_account
-    from googleapiclient.discovery import build
-    from googleapiclient.http import MediaIoBaseDownload
-
-    file_id = gdrive_uri.split("gdrive://", 1)[1].split("#", 1)[0].strip()
-    creds = service_account.Credentials.from_service_account_info(
-        dict(st.secrets["gcp_service_account"]),
-        scopes=["https://www.googleapis.com/auth/drive.readonly"],
-    )
-    drive = build("drive", "v3", credentials=creds, cache_discovery=False)
-    request = drive.files().get_media(fileId=file_id)
-    buf = io.BytesIO()
-    downloader = MediaIoBaseDownload(buf, request)
-    done = False
-    while not done:
-        _, done = downloader.next_chunk()
-    return buf.getvalue()
-
 def render_audio_with_timestamp(mp3_path, start_sec=0, autoplay=False):
     start_int = max(0, int(float(start_sec or 0)))
-    audio_src = mp3_path
-    if isinstance(mp3_path, str) and mp3_path.startswith("gdrive://"):
-        try:
-            audio_src = _load_gdrive_audio_bytes(mp3_path)
-        except Exception as _e:
-            st.warning(f"Could not load audio from Google Drive: {_e}")
-            return
-    elif not (isinstance(mp3_path, (bytes, bytearray)) or (isinstance(mp3_path, str) and os.path.exists(mp3_path))):
-        st.caption("Audio file not available.")
-        return
-
     try:
-        st.audio(audio_src, start_time=start_int, autoplay=autoplay)
+        st.audio(mp3_path, start_time=start_int, autoplay=autoplay)
     except TypeError:
-        try:
-            st.audio(audio_src, start_time=start_int)
-        except TypeError:
-            st.audio(audio_src)
+        st.audio(mp3_path, start_time=start_int)
 
 
 # -------------------------------------------------------------
@@ -2250,14 +2216,18 @@ def _patch_pb_item(v,m,rt):
     return c
 
 def _patch_pb_dict(d,rl,rs,m,rt):
-    c=False; ww,rw=_split_find_replace_pair(rt); bs=re.sub(r"[a-z]+$","",rs); st={rs,bs,bs+"a"}
+    c=False; ww,rw=_split_find_replace_pair(rt); bs=re.sub(r'[a-z]+$','',rs); st={rs,bs,bs+'a'}
     for k,v in d.items():
         if isinstance(v,dict):
-            fn=os.path.basename(str(v.get("filename") or v.get("file") or k)).strip().lower()
+            fn=os.path.basename(str(v.get('filename') or v.get('file') or k)).strip().lower()
             if fn==rl or os.path.splitext(fn)[0] in st:
-                for f in ("transcript","text","ocr_text"):
-                    if isinstance(v.get(f),str) and m=="Replace Transcript / Summary Text" and rt.strip(): v[f]=rt.strip(); c=True
-                    if isinstance(v.get(f),str) and m=="Find & Replace Word/Name" and ww and rw: v[f]=re.sub(r"\b"+re.escape(ww)+r"\b",rw,v[f],flags=re.I); c=True
+                if m=='Replace Transcript / Summary Text' and rt.strip(): c=_patch_pb_item(v,m,rt) or c
+                if m=='Find & Replace Word/Name' and ww and rw:
+                    pat=re.compile(r'\b'+re.escape(ww)+r'\b',re.I)
+                    for f in ('transcript','text','ocr_text'):
+                        if isinstance(v.get(f),str):
+                            nv=pat.sub(rw,v[f])
+                            if nv!=v[f]: v[f]=nv; c=True
     return c
 
 def _split_find_replace_pair(raw_val: str):
@@ -2271,13 +2241,6 @@ def _split_find_replace_pair(raw_val: str):
     return s, ""
 
 
-def _patch_pb_dict(d,rl,rs,m,rt):
-    c=False; bs=re.sub(r"[a-z]+$","",rs); st={rs,bs,bs+"a"}
-    for k,v in d.items():
-        if not isinstance(v,dict): continue
-        fn=os.path.basename(str(v.get("filename") or v.get("file") or k)).strip().lower()
-        if fn==rl or os.path.splitext(fn)[0] in st: c=_patch_pb_item(v,m,rt) or c
-    return c
 
 def apply_correction_to_files(target_ref, action_mode, problem_note, replacement_text, snap_id: str = None):
     """Backup target JSONs and apply an approved text replacement or word removal to document_transcripts / master JSON."""
@@ -2739,42 +2702,8 @@ def inject_keyboard_navigation(prev_match_text=None, next_match_text=None, escap
         width=0,
     )
 
-_GDRIVE_CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".gdrive_cache")
-
-def _resolve_gdrive_path(file_path):
-    if not (isinstance(file_path, str) and file_path.startswith("gdrive://")):
-        return file_path
-    file_id = file_path.replace("gdrive://", "", 1).strip()
-    if "#" in file_id:
-        file_id = file_id.split("#", 1)[0].strip()
-    os.makedirs(_GDRIVE_CACHE_DIR, exist_ok=True)
-    cached_path = os.path.join(_GDRIVE_CACHE_DIR, file_id)
-    if os.path.exists(cached_path) and os.path.getsize(cached_path) > 0:
-        return cached_path
-    if _has_secret("gcp_service_account"):
-        import io
-        from google.oauth2 import service_account
-        from googleapiclient.discovery import build
-        from googleapiclient.http import MediaIoBaseDownload
-
-        _creds = service_account.Credentials.from_service_account_info(
-            dict(st.secrets["gcp_service_account"]),
-            scopes=["https://www.googleapis.com/auth/drive.readonly"],
-        )
-        _drive = build("drive", "v3", credentials=_creds)
-        _req = _drive.files().get_media(fileId=file_id)
-        _buf = io.BytesIO()
-        _dl = MediaIoBaseDownload(_buf, _req)
-        _done = False
-        while not _done:
-            _, _done = _dl.next_chunk()
-        with open(cached_path, "wb") as _f:
-            _f.write(_buf.getvalue())
-        return cached_path
-    return file_path
 def get_safe_display_image(file_path):
     try:
-        file_path = _resolve_gdrive_path(file_path)
         img = Image.open(file_path)
         img = ImageOps.exif_transpose(img)
         if img.mode in ("I;16", "I;16L", "I;16B", "I", "F"):
@@ -2796,7 +2725,6 @@ def get_safe_display_image(file_path):
 @st.cache_data(show_spinner=False)
 def get_fast_thumb_path(file_path):
     try:
-        file_path = _resolve_gdrive_path(file_path)
         if isinstance(file_path, str) and os.path.exists(file_path):
             file_key = hashlib.md5(file_path.encode('utf-8')).hexdigest()
         else:
@@ -2836,7 +2764,7 @@ def scan_all_audio_files():
     for d in [tapes_dir, APP_DIR]:
         if os.path.exists(d):
             for root, dirs, files in os.walk(d):
-                dirs[:] = [x for x in dirs if x.lower() not in {"removed_from_museum", "excluded_audio", "backups", ".cache"}]
+                dirs[:] = [x for x in dirs if not _is_excluded_museum_path(os.path.join(root, x))]
                 for f in files:
                     if f.lower().endswith(".mp3"):
                         abs_path = os.path.abspath(os.path.join(root, f))
@@ -2848,61 +2776,16 @@ def scan_all_audio_files():
 
 all_audio_files = scan_all_audio_files()
 audio_path_by_name = {os.path.basename(p).lower(): p for p in all_audio_files}
-if not all_audio_files and _has_secret("gcp_service_account"):
-    @st.cache_data(ttl=600, show_spinner="Loading audio tape index from Google Drive...")
-    def _scan_gdrive_audio_files(_root_folder_id):
-        from google.oauth2 import service_account
-        from googleapiclient.discovery import build
-
-        _creds = service_account.Credentials.from_service_account_info(
-            dict(st.secrets["gcp_service_account"]),
-            scopes=["https://www.googleapis.com/auth/drive.readonly"],
-        )
-        _drive = build("drive", "v3", credentials=_creds)
-        _audio_files = []
-
-        def _walk_audio(folder_id):
-            page_token = None
-            while True:
-                res = _drive.files().list(
-                    q=f"'{folder_id}' in parents and trashed = false",
-                    fields="nextPageToken, files(id, name, mimeType)",
-                    pageSize=1000,
-                    pageToken=page_token,
-                ).execute()
-                for item in res.get("files", []):
-                    name = item.get("name", "")
-                    if item.get("mimeType") == "application/vnd.google-apps.folder":
-                        if name.lower() in {"removed_from_museum", "excluded_audio", "backups", "app_backups"}:
-                            continue
-                        _walk_audio(item["id"])
-                    elif name.lower().endswith(".mp3"):
-                        _audio_files.append(f"gdrive://{item['id']}#{name}")
-                page_token = res.get("nextPageToken")
-                if not page_token:
-                    break
-
-        _walk_audio(_root_folder_id)
-        return _audio_files
-
-    try:
-        all_audio_files = _scan_gdrive_audio_files(st.secrets.get("GDRIVE_ROOT_FOLDER_ID", MUSEUM_FOLDER_ID))
-        audio_path_by_name = {
-            p.split("#", 1)[1].lower() if "#" in p else os.path.basename(p).lower(): p
-            for p in all_audio_files
-        }
-    except Exception as _e:
-        st.warning(f"Could not scan Google Drive audio files: {_e}")
 
 @st.cache_data
 def scan_all_label_files():
     label_list = []
-    labels_dir = os.path.join(APP_DIR, "LABELS")
+    labels_dir = _find_case_insensitive_subdir(APP_DIR, ("LABELS", "Labels", "labels")) or os.path.join(APP_DIR, "LABELS")
     seen_paths = set()
     for d in [labels_dir, APP_DIR]:
         if os.path.exists(d):
             for root, dirs, files in os.walk(d):
-                dirs[:] = [x for x in dirs if x.lower() not in {"removed_from_museum", "excluded_audio", "backups", ".cache"}]
+                dirs[:] = [x for x in dirs if not _is_excluded_museum_path(os.path.join(root, x))]
                 for f in files:
                     if f.lower().endswith((".tif", ".tiff", ".jpg", ".jpeg", ".png")):
                         if "g stump" in f.lower().replace("-", " "):
@@ -2915,93 +2798,37 @@ def scan_all_label_files():
 
 all_label_files = scan_all_label_files()
 
-if not all_label_files and _has_secret("gcp_service_account"):
-    @st.cache_data(ttl=600, show_spinner="Loading cassette labels from Google Drive...")
-    def _scan_gdrive_label_files(_root_folder_id):
-        from google.oauth2 import service_account
-        from googleapiclient.discovery import build
-
-        _creds = service_account.Credentials.from_service_account_info(
-            dict(st.secrets["gcp_service_account"]),
-            scopes=["https://www.googleapis.com/auth/drive.readonly"],
-        )
-        _drive = build("drive", "v3", credentials=_creds)
-        _label_files = []
-
-        def _walk_labels(folder_id):
-            page_token = None
-            while True:
-                res = _drive.files().list(
-                    q=f"'{folder_id}' in parents and trashed = false",
-                    fields="nextPageToken, files(id, name, mimeType)",
-                    pageSize=1000,
-                    pageToken=page_token,
-                ).execute()
-                for item in res.get("files", []):
-                    name = item.get("name", "")
-                    if item.get("mimeType") == "application/vnd.google-apps.folder":
-                        if name.lower() in {"removed_from_museum", "excluded_audio", "backups", "app_backups"}:
-                            continue
-                        _walk_labels(item["id"])
-                    elif name.lower().endswith((".tif", ".tiff", ".jpg", ".jpeg", ".png")):
-                        if ("g stump" in name.lower().replace("_", " ").replace("-", " ") or "cassette" in name.lower()) and ("label" in name.lower() or re.search(r"\d+", name)):
-                            _label_files.append(f"gdrive://{item['id']}#{name}")
-                page_token = res.get("nextPageToken")
-                if not page_token:
-                    break
-
-        _walk_labels(_root_folder_id)
-        return _label_files
-
-    try:
-        all_label_files = _scan_gdrive_label_files(st.secrets.get("GDRIVE_ROOT_FOLDER_ID", MUSEUM_FOLDER_ID))
-    except Exception as _e:
-        st.warning(f"Could not scan Google Drive label files: {_e}")
-
-def _matches_tape_label_number(filename: str, tape_num: int) -> bool:
-    """Match cassette/tape label filenames to a single tape_num (e.g., G Stump Tapes003.jpg, G Stump Tapes094a.jpg)."""
-    name = (filename or "").lower().replace("_", " ").replace("-", " ")
-    if any(bad in name for bad in ("1930s", "1940s", "1950s", "1960s", "1970s", "1980s", "portrait", "letter")):
-        return False
-    m = re.search(r'(?:tapes?|label|cassette)\s*0*(\d+)([a-z])?(?=\D|$)', name)
-    if not m:
-        return False
-    return int(m.group(1)) == int(tape_num)
-
-
 def get_grouped_tape_media(tape_num):
     num_str_3 = f"{tape_num:03d}"
     matched_audio = []
     seen_audio_filenames = set()
 
     for a_path in all_audio_files:
-        fn_low = (a_path.split("#", 1)[1] if "#" in a_path else os.path.basename(a_path)).lower()
-        canon_a = re.sub(r"stump\s*0*(\d+)", lambda m: f"stump{int(m.group(1)):03d}", fn_low)
+        fn_low = os.path.basename(a_path).lower()
+        canon_a=re.sub(r"stump\s*0*(\d+)",lambda m:f"stump{int(m.group(1)):03d}",fn_low)
         if canon_a in seen_audio_filenames:
             continue
         if "grandmastumphistory" in fn_low:
             if tape_num == 18:
                 seen_audio_filenames.add(canon_a)
-                matched_audio.append({"label": "Grandma Stump Oral Family History (90-min)", "path": a_path})
+                matched_audio.append({"label": "📜 Grandma Stump Oral Family History (90-min)", "path": a_path})
             continue
 
         if re.search(rf'^stump\s*0*{tape_num}[a-ca-c]?(\.mp3|\b)', fn_low):
             seen_audio_filenames.add(canon_a)
-            matched_audio.append({"label": f"Tape {num_str_3}", "path": a_path})
+            matched_audio.append({"label": f"🎙️ Tape {num_str_3}", "path": a_path})
 
     matched_audio.sort(key=lambda x: x["path"].lower())
     matched_labels = []
     seen_label_sources = set()
 
     for l_path in all_label_files:
-        _l_raw = l_path.split("#", 1)[1] if "#" in l_path else os.path.basename(l_path)
-        if not _matches_tape_label_number(_l_raw, tape_num):
-            continue
-        if l_path not in seen_label_sources:
-            seen_label_sources.add(l_path)
-            matched_labels.append({"source": l_path, "name": _l_raw})
+        clean_name = os.path.basename(l_path).lower().replace("_", " ").replace("-", " ")
+        if re.search(rf'g\s*stump\s*(tapes?)?\s*0*{tape_num}[a-ca-c]?(\.|\b)', clean_name):
+            if l_path not in seen_label_sources:
+                seen_label_sources.add(l_path)
+                matched_labels.append({"source": l_path, "name": os.path.basename(l_path)})
 
-    matched_labels.sort(key=lambda x: x["name"].lower())
     return matched_audio, matched_labels
 
 def natural_sort_key(s):
@@ -3023,7 +2850,9 @@ def scan_all_video_files():
     found.sort(key=natural_sort_key)
     return found
 
-def assign_decade_from_folder(subfolder_name):
+def assign_decade_from_folder(subfolder_name, file_name=""):
+    if os.path.splitext(file_name or "")[0].lower().startswith("adoc") or _is_excluded_museum_path(subfolder_name):
+        return "Uncategorized"
     sf_low = subfolder_name.lower()
     if "30" in sf_low or "birth" in sf_low:
         return "Birth – 1930s"
@@ -3043,7 +2872,7 @@ def assign_decade_from_folder(subfolder_name):
 @st.cache_data
 def scan_photo_files_live():
     photos = []
-    photos_dir = os.path.join(APP_DIR, "photos")
+    photos_dir = _find_case_insensitive_subdir(APP_DIR, ("Photos", "photos")) or os.path.join(APP_DIR, "photos")
     if not os.path.exists(photos_dir):
         photos_dir = APP_DIR
     valid_exts = (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff")
@@ -3055,7 +2884,7 @@ def scan_photo_files_live():
 
     if os.path.exists(photos_dir):
         for root, dirs, files in os.walk(photos_dir):
-            dirs[:] = [d for d in dirs if d.lower() not in ignore_dirs and not d.startswith(".")]
+            dirs[:] = [d for d in dirs if d.lower() not in ignore_dirs and not d.startswith(".") and not _is_excluded_museum_path(os.path.join(root, d))]
             rel_folder = os.path.relpath(root, photos_dir)
             for f in files:
                 if f.lower().endswith(valid_exts):
@@ -3066,65 +2895,12 @@ def scan_photo_files_live():
                         sub_f = rel_folder if rel_folder != "." else "Main Photos Folder"
                         photos.append({
                             "file_name": f, "full_path": abs_path,
-                            "subfolder": sub_f, "decade": assign_decade_from_folder(sub_f)
+                            "subfolder": sub_f, "decade": assign_decade_from_folder(sub_f, f)
                         })
     photos.sort(key=lambda x: natural_sort_key(x["file_name"]))
     return photos
 
 all_photos = scan_photo_files_live()
-if not all_photos and _has_secret("gcp_service_account"):
-    @st.cache_data(ttl=600, show_spinner="Loading museum photo index from Google Drive...")
-    def _scan_gdrive_photos(_root_folder_id="1SvlgkvBHba5llIeJ8eLmbJOLbE40_Gp5"):
-        from google.oauth2 import service_account
-        from googleapiclient.discovery import build
-
-        _creds = service_account.Credentials.from_service_account_info(
-            dict(st.secrets["gcp_service_account"]),
-            scopes=["https://www.googleapis.com/auth/drive.readonly"],
-        )
-        _drive = build("drive", "v3", credentials=_creds)
-        _valid_exts = (".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp", ".bmp")
-        _photos = []
-
-        def _walk_folder(folder_id, rel_path=""):
-            page_token = None
-            while True:
-                res = _drive.files().list(
-                    q=f"'{folder_id}' in parents and trashed = false",
-                    fields="nextPageToken, files(id, name, mimeType)",
-                    pageSize=1000,
-                    pageToken=page_token,
-                ).execute()
-                for item in res.get("files", []):
-                    name = item.get("name", "")
-                    if item.get("mimeType") == "application/vnd.google-apps.folder":
-                        if name.lower() in ("app_backups", "backups", "photo_back_transcripts", "excluded_audio"):
-                            continue
-                        sub_rel = f"{rel_path}/{name}".strip("/")
-                        _walk_folder(item["id"], sub_rel)
-                    elif name.lower().endswith(_valid_exts):
-                        sub_f = rel_path if rel_path else "Main Photos Folder"
-                        _photos.append({
-                            "file_name": name,
-                            "full_path": f"gdrive://{item['id']}",
-                            "drive_id": item["id"],
-                            "subfolder": sub_f,
-                            "decade": assign_decade_from_folder(sub_f),
-                        })
-                page_token = res.get("nextPageToken")
-                if not page_token:
-                    break
-
-        _walk_folder(_root_folder_id)
-        _photos.sort(key=lambda x: natural_sort_key(x["file_name"]))
-        return _photos
-
-    try:
-        all_photos = _scan_gdrive_photos(
-            st.secrets.get("GDRIVE_ROOT_FOLDER_ID", "1SvlgkvBHba5llIeJ8eLmbJOLbE40_Gp5")
-        )
-    except Exception as _e:
-        st.error(f"Could not scan Google Drive photos: {_e}")
 
 classified_photos = [p for p in all_photos if p.get("decade") != "Uncategorized"]
 doc_photos = [p for p in all_photos if p.get("decade") == "Uncategorized"]
@@ -3365,6 +3141,7 @@ def render_group_detail_columns(group, item_label="Photo"):
     st.markdown(
         """
         <style>
+        .museum-label-thumb img { max-height: 155px !important; width: auto !important; margin: 0 auto !important; }
         div[data-testid="stImage"] img {
             max-height: 500px;
             width: auto;
@@ -4582,7 +4359,12 @@ if sidebar_search_raw.strip():
                     for l_idx, lbl_item in enumerate(matched_labels):
                         with lbl_cols[l_idx % len(lbl_cols)]:
                             fast_thumb = get_fast_thumb_path(lbl_item["source"])
+                            st.markdown(
+                                f'<div style="max-width:65%; margin:0 auto;">',
+                                unsafe_allow_html=True,
+                            )
                             st.image(fast_thumb, caption=lbl_item["name"], use_container_width=True)
+                            st.markdown('</div>', unsafe_allow_html=True)
                             if st.button(
                                 "🔍 Enlarge Label",
                                 key=f"srch_enl_{t_num}_{l_idx}",
@@ -5121,18 +4903,23 @@ elif st.session_state.active_tab == "tapes":
                     with col_audio:
                         if matched_audio:
                             for a in matched_audio:
-                                render_audio_with_timestamp(a["path"], start_sec=0, autoplay=False)
+                                st.audio(a['path'])
                         else:
                             st.info(f"🎵 Drop `Stump{tape_num:03d}.mp3` here.")
                         st.markdown(f"**Details:**\n\n{tape.get('key_conversational_details', 'N/A')}")
                         render_full_tape_transcript_expander(tape_num, "tab_tx")
                     with col_label:
                         if matched_labels:
-                            lbl_cols = st.columns(min(3, max(1, len(matched_labels))))
+                            lbl_cols = st.columns(min(4, max(2, len(matched_labels))))
                             for l_idx, lbl_item in enumerate(matched_labels):
                                 with lbl_cols[l_idx % len(lbl_cols)]:
                                     fast_thumb = get_fast_thumb_path(lbl_item["source"])
+                                    st.markdown(
+                                        '<div style="max-width:65%; margin:0 auto;">',
+                                        unsafe_allow_html=True,
+                                    )
                                     st.image(fast_thumb, use_container_width=True)
+                                    st.markdown('</div>', unsafe_allow_html=True)
                                     if st.button("🔍 Enlarge", key=f"enl_{tape_num}_{l_idx}", use_container_width=True):
                                         st.session_state.enlarged_label = lbl_item["source"]
                                         st.rerun()
