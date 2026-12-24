@@ -9,6 +9,13 @@ import shutil
 import os
 import streamlit as st
 
+def _has_secret(key: str) -> bool:
+    try:
+        return key in st.secrets
+    except Exception:
+        return False
+
+
 # -------------------------------------------------------------
 # ONLINE / READ-ONLY MODE CONFIGURATION
 # -------------------------------------------------------------
@@ -36,7 +43,7 @@ def get_readonly_drive_service():
     scopes = ["https://www.googleapis.com/auth/drive.readonly"]
     # 1) Online host: read credentials dict from Streamlit secrets
     try:
-        if "gcp_service_account" in st.secrets:
+        if _has_secret("gcp_service_account"):
             creds = service_account.Credentials.from_service_account_info(
                 dict(st.secrets["gcp_service_account"]), scopes=scopes
             )
@@ -145,7 +152,7 @@ THEMES = {
 }
 
 db_path = os.path.join(APP_DIR, "lucille_stump_museum_database_v2.json")
-if not os.path.exists(db_path) and "gcp_service_account" in st.secrets:
+if not os.path.exists(db_path) and _has_secret("gcp_service_account"):
     try:
         import io
         from google.oauth2 import service_account
@@ -2744,7 +2751,7 @@ def _resolve_gdrive_path(file_path):
     cached_path = os.path.join(_GDRIVE_CACHE_DIR, file_id)
     if os.path.exists(cached_path) and os.path.getsize(cached_path) > 0:
         return cached_path
-    if "gcp_service_account" in st.secrets:
+    if _has_secret("gcp_service_account"):
         import io
         from google.oauth2 import service_account
         from googleapiclient.discovery import build
@@ -2841,7 +2848,7 @@ def scan_all_audio_files():
 
 all_audio_files = scan_all_audio_files()
 audio_path_by_name = {os.path.basename(p).lower(): p for p in all_audio_files}
-if not all_audio_files and "gcp_service_account" in st.secrets:
+if not all_audio_files and _has_secret("gcp_service_account"):
     @st.cache_data(ttl=600, show_spinner="Loading audio tape index from Google Drive...")
     def _scan_gdrive_audio_files(_root_folder_id):
         from google.oauth2 import service_account
@@ -2908,7 +2915,7 @@ def scan_all_label_files():
 
 all_label_files = scan_all_label_files()
 
-if not all_label_files and "gcp_service_account" in st.secrets:
+if not all_label_files and _has_secret("gcp_service_account"):
     @st.cache_data(ttl=600, show_spinner="Loading cassette labels from Google Drive...")
     def _scan_gdrive_label_files(_root_folder_id):
         from google.oauth2 import service_account
@@ -2951,6 +2958,17 @@ if not all_label_files and "gcp_service_account" in st.secrets:
     except Exception as _e:
         st.warning(f"Could not scan Google Drive label files: {_e}")
 
+def _matches_tape_label_number(filename: str, tape_num: int) -> bool:
+    """Match cassette/tape label filenames to a single tape_num (e.g., G Stump Tapes003.jpg, G Stump Tapes094a.jpg)."""
+    name = (filename or "").lower().replace("_", " ").replace("-", " ")
+    if any(bad in name for bad in ("1930s", "1940s", "1950s", "1960s", "1970s", "1980s", "portrait", "letter")):
+        return False
+    m = re.search(r'(?:tapes?|label|cassette)\s*0*(\d+)([a-z])?(?=\D|$)', name)
+    if not m:
+        return False
+    return int(m.group(1)) == int(tape_num)
+
+
 def get_grouped_tape_media(tape_num):
     num_str_3 = f"{tape_num:03d}"
     matched_audio = []
@@ -2958,39 +2976,32 @@ def get_grouped_tape_media(tape_num):
 
     for a_path in all_audio_files:
         fn_low = (a_path.split("#", 1)[1] if "#" in a_path else os.path.basename(a_path)).lower()
-        canon_a=re.sub(r"stump\s*0*(\d+)",lambda m:f"stump{int(m.group(1)):03d}",fn_low)
+        canon_a = re.sub(r"stump\s*0*(\d+)", lambda m: f"stump{int(m.group(1)):03d}", fn_low)
         if canon_a in seen_audio_filenames:
             continue
         if "grandmastumphistory" in fn_low:
             if tape_num == 18:
                 seen_audio_filenames.add(canon_a)
-                matched_audio.append({"label": "📜 Grandma Stump Oral Family History (90-min)", "path": a_path})
+                matched_audio.append({"label": "Grandma Stump Oral Family History (90-min)", "path": a_path})
             continue
 
         if re.search(rf'^stump\s*0*{tape_num}[a-ca-c]?(\.mp3|\b)', fn_low):
             seen_audio_filenames.add(canon_a)
-            matched_audio.append({"label": f"🎙️ Tape {num_str_3}", "path": a_path})
+            matched_audio.append({"label": f"Tape {num_str_3}", "path": a_path})
 
     matched_audio.sort(key=lambda x: x["path"].lower())
     matched_labels = []
     seen_label_sources = set()
 
-    _label_num_patterns = [
-        re.compile(rf"(?:g[\s_.-]*stump|stump|tape)[\s_.-]*0*{tape_num}(?![0-9])", re.IGNORECASE),
-        re.compile(rf"(?:^|[^0-9])0*{tape_num}[a-d]?(?=$|[^0-9a-zA-Z])", re.IGNORECASE),
-    ]
     for l_path in all_label_files:
         _l_raw = l_path.split("#", 1)[1] if "#" in l_path else os.path.basename(l_path)
-        clean_name = re.sub(r"[_-]+", " ", _l_raw.lower()).strip()
-        is_tape_match = False
-        if re.search(rf"\b(?:g\s*stump|stump|tape)\s*0*{tape_num}[a-d]?\b", clean_name):
-            is_tape_match = True
-        elif ("label" in clean_name or "cassette" in clean_name) and any(p.search(clean_name) for p in _label_num_patterns):
-            is_tape_match = True
-        if is_tape_match and l_path not in seen_label_sources:
+        if not _matches_tape_label_number(_l_raw, tape_num):
+            continue
+        if l_path not in seen_label_sources:
             seen_label_sources.add(l_path)
             matched_labels.append({"source": l_path, "name": _l_raw})
 
+    matched_labels.sort(key=lambda x: x["name"].lower())
     return matched_audio, matched_labels
 
 def natural_sort_key(s):
@@ -3061,7 +3072,7 @@ def scan_photo_files_live():
     return photos
 
 all_photos = scan_photo_files_live()
-if not all_photos and "gcp_service_account" in st.secrets:
+if not all_photos and _has_secret("gcp_service_account"):
     @st.cache_data(ttl=600, show_spinner="Loading museum photo index from Google Drive...")
     def _scan_gdrive_photos(_root_folder_id="1SvlgkvBHba5llIeJ8eLmbJOLbE40_Gp5"):
         from google.oauth2 import service_account
