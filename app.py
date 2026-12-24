@@ -1557,12 +1557,46 @@ def execute_maintenance_pipeline(
     st.cache_data.clear()
     return all_ok, logs
 
+@st.cache_data(ttl=3600, show_spinner=False)
+def _load_gdrive_audio_bytes(gdrive_uri: str) -> bytes:
+    from google.oauth2 import service_account
+    from googleapiclient.discovery import build
+    from googleapiclient.http import MediaIoBaseDownload
+
+    file_id = gdrive_uri.split("gdrive://", 1)[1].split("#", 1)[0].strip()
+    creds = service_account.Credentials.from_service_account_info(
+        dict(st.secrets["gcp_service_account"]),
+        scopes=["https://www.googleapis.com/auth/drive.readonly"],
+    )
+    drive = build("drive", "v3", credentials=creds, cache_discovery=False)
+    request = drive.files().get_media(fileId=file_id)
+    buf = io.BytesIO()
+    downloader = MediaIoBaseDownload(buf, request)
+    done = False
+    while not done:
+        _, done = downloader.next_chunk()
+    return buf.getvalue()
+
 def render_audio_with_timestamp(mp3_path, start_sec=0, autoplay=False):
     start_int = max(0, int(float(start_sec or 0)))
+    audio_src = mp3_path
+    if isinstance(mp3_path, str) and mp3_path.startswith("gdrive://"):
+        try:
+            audio_src = _load_gdrive_audio_bytes(mp3_path)
+        except Exception as _e:
+            st.warning(f"Could not load audio from Google Drive: {_e}")
+            return
+    elif not (isinstance(mp3_path, (bytes, bytearray)) or (isinstance(mp3_path, str) and os.path.exists(mp3_path))):
+        st.caption("Audio file not available.")
+        return
+
     try:
-        st.audio(mp3_path, start_time=start_int, autoplay=autoplay)
+        st.audio(audio_src, start_time=start_int, autoplay=autoplay)
     except TypeError:
-        st.audio(mp3_path, start_time=start_int)
+        try:
+            st.audio(audio_src, start_time=start_int)
+        except TypeError:
+            st.audio(audio_src)
 
 
 # -------------------------------------------------------------
@@ -2845,7 +2879,7 @@ if not all_audio_files and "gcp_service_account" in st.secrets:
         return _audio_files
 
     try:
-        all_audio_files = _scan_gdrive_audio_files(st.secrets["GDRIVE_ROOT_FOLDER_ID"])
+        all_audio_files = _scan_gdrive_audio_files(st.secrets.get("GDRIVE_ROOT_FOLDER_ID", MUSEUM_FOLDER_ID))
         audio_path_by_name = {
             p.split("#", 1)[1].lower() if "#" in p else os.path.basename(p).lower(): p
             for p in all_audio_files
@@ -2913,7 +2947,7 @@ if not all_label_files and "gcp_service_account" in st.secrets:
         return _label_files
 
     try:
-        all_label_files = _scan_gdrive_label_files(st.secrets["GDRIVE_ROOT_FOLDER_ID"])
+        all_label_files = _scan_gdrive_label_files(st.secrets.get("GDRIVE_ROOT_FOLDER_ID", MUSEUM_FOLDER_ID))
     except Exception as _e:
         st.warning(f"Could not scan Google Drive label files: {_e}")
 
@@ -5067,7 +5101,7 @@ elif st.session_state.active_tab == "tapes":
                     with col_audio:
                         if matched_audio:
                             for a in matched_audio:
-                                st.audio(a['path'])
+                                render_audio_with_timestamp(a["path"], start_sec=0, autoplay=False)
                         else:
                             st.info(f"🎵 Drop `Stump{tape_num:03d}.mp3` here.")
                         st.markdown(f"**Details:**\n\n{tape.get('key_conversational_details', 'N/A')}")
