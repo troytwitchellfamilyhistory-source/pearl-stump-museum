@@ -53,6 +53,21 @@ def get_readonly_drive_service():
         return build("drive", "v3", credentials=creds, cache_discovery=False)
     return None
 
+DRIVE_MEDIA_STORE = None
+
+def _init_drive_media_store(app_dir, cache_dir):
+    global DRIVE_MEDIA_STORE
+    if DRIVE_MEDIA_STORE is not None:
+        return DRIVE_MEDIA_STORE
+    try:
+        from drive_media_store import DriveMediaStore
+        store = DriveMediaStore(app_dir, cache_dir, get_readonly_drive_service)
+        if store.available():
+            DRIVE_MEDIA_STORE = store
+    except Exception:
+        pass
+    return DRIVE_MEDIA_STORE
+
 import streamlit.components.v1 as components
 import json
 import os
@@ -96,6 +111,8 @@ APP_DIR = os.path.dirname(os.path.abspath(__file__))
 CACHE_DIR = os.path.join(APP_DIR, ".cache")
 SEARCH_DB_PATH = os.path.join(APP_DIR, "search_index.db")
 os.makedirs(CACHE_DIR, exist_ok=True)
+_init_drive_media_store(APP_DIR, CACHE_DIR)
+# --- DRIVE_MEDIA_STORE_WIRED ---
 
 DECADES = ["Birth – 1930s", "1940s", "1950s", "1960s", "1970s", "1980s & Later"]
 
@@ -1564,8 +1581,18 @@ def execute_maintenance_pipeline(
     st.cache_data.clear()
     return all_ok, logs
 
+def _resolve_audio_source(mp3_path):
+    if isinstance(mp3_path, str) and os.path.isfile(mp3_path):
+        return mp3_path
+    if ONLINE_READONLY and DRIVE_MEDIA_STORE is not None:
+        raw = DRIVE_MEDIA_STORE.read_audio_bytes(mp3_path)
+        if raw:
+            return raw
+    return mp3_path
+
 def render_audio_with_timestamp(mp3_path, start_sec=0, autoplay=False):
     start_int = max(0, int(float(start_sec or 0)))
+    mp3_path = _resolve_audio_source(mp3_path)
     try:
         st.audio(mp3_path, start_time=start_int, autoplay=autoplay)
     except TypeError:
@@ -2704,6 +2731,10 @@ def inject_keyboard_navigation(prev_match_text=None, next_match_text=None, escap
 
 def get_safe_display_image(file_path):
     try:
+        if isinstance(file_path, str) and not os.path.exists(file_path) and DRIVE_MEDIA_STORE is not None:
+            cached = DRIVE_MEDIA_STORE.download_to_cache(file_path)
+            if cached and os.path.exists(cached):
+                file_path = cached
         img = Image.open(file_path)
         img = ImageOps.exif_transpose(img)
         if img.mode in ("I;16", "I;16L", "I;16B", "I", "F"):
@@ -2772,6 +2803,8 @@ def scan_all_audio_files():
                         if norm_path not in seen_paths:
                             seen_paths.add(norm_path)
                             audio_list.append(abs_path)
+    if ONLINE_READONLY and not audio_list and DRIVE_MEDIA_STORE is not None:
+        return DRIVE_MEDIA_STORE.list_audio()
     return audio_list
 
 all_audio_files = scan_all_audio_files()
@@ -2794,6 +2827,8 @@ def scan_all_label_files():
                             if norm_path not in seen_paths:
                                 seen_paths.add(norm_path)
                                 label_list.append(abs_path)
+    if ONLINE_READONLY and not label_list and DRIVE_MEDIA_STORE is not None:
+        return DRIVE_MEDIA_STORE.list_labels()
     return label_list
 
 all_label_files = scan_all_label_files()
@@ -2848,6 +2883,8 @@ def scan_all_video_files():
             if fname.lower().endswith(valid_exts):
                 found.append(os.path.abspath(os.path.join(root, fname)))
     found.sort(key=natural_sort_key)
+    if ONLINE_READONLY and not found and DRIVE_MEDIA_STORE is not None:
+        return DRIVE_MEDIA_STORE.list_videos()
     return found
 
 def assign_decade_from_folder(subfolder_name, file_name=""):
@@ -2898,6 +2935,8 @@ def scan_photo_files_live():
                             "subfolder": sub_f, "decade": assign_decade_from_folder(sub_f, f)
                         })
     photos.sort(key=lambda x: natural_sort_key(x["file_name"]))
+    if ONLINE_READONLY and not photos and DRIVE_MEDIA_STORE is not None:
+        return DRIVE_MEDIA_STORE.list_photos()
     return photos
 
 all_photos = scan_photo_files_live()
@@ -4903,7 +4942,7 @@ elif st.session_state.active_tab == "tapes":
                     with col_audio:
                         if matched_audio:
                             for a in matched_audio:
-                                st.audio(a['path'])
+                                st.audio(_resolve_audio_source(a['path']))
                         else:
                             st.info(f"🎵 Drop `Stump{tape_num:03d}.mp3` here.")
                         st.markdown(f"**Details:**\n\n{tape.get('key_conversational_details', 'N/A')}")
