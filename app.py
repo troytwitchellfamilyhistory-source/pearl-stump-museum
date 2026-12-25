@@ -1,4 +1,4 @@
-import shutil
+﻿import shutil
 # =====================================================================
 # VERSION: v9.15
 # REMARK: Added 'Sync from Drive & Rebuild Museum' button calling
@@ -4957,7 +4957,12 @@ elif st.session_state.active_tab == "tapes":
                                         '<div style="max-width:65%; margin:0 auto;">',
                                         unsafe_allow_html=True,
                                     )
-                                    st.image(fast_thumb, use_container_width=True)
+                                    if isinstance(fast_thumb, (bytes, bytearray)) or hasattr(fast_thumb, "read"):
+        st.image(fast_thumb, use_container_width=True)
+    elif isinstance(fast_thumb, str) and os.path.exists(fast_thumb):
+        st.image(fast_thumb, use_container_width=True)
+    else:
+        st.caption("Thumbnail unavailable online")
                                     st.markdown('</div>', unsafe_allow_html=True)
                                     if st.button("🔍 Enlarge", key=f"enl_{tape_num}_{l_idx}", use_container_width=True):
                                         st.session_state.enlarged_label = lbl_item["source"]
